@@ -117,9 +117,11 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
     
     var body: some Scene {
         WindowGroup(id: "Main") {
-            LCTabView()
-                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
-                .environmentObject(DataManager.shared.model)
+            LockGateView {
+                LCTabView()
+                    .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+                    .environmentObject(DataManager.shared.model)
+            }
         }
         
         if UIApplication.shared.supportsMultipleScenes, #available(iOS 16.1, *) {
@@ -132,4 +134,134 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
         }
     }
     
+}
+
+// MARK: - Écran de code
+
+struct LockGateView<Content: View>: View {
+    let content: Content
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("LCLockPin") private var savedPin = ""
+    @State private var unlocked = false
+    @State private var firstEntry = ""
+
+    var body: some View {
+        ZStack {
+            content
+            if !unlocked {
+                LockScreenView(title: title, onSubmit: handle)
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background && !savedPin.isEmpty {
+                unlocked = false
+            }
+        }
+    }
+
+    private var title: String {
+        if savedPin.isEmpty {
+            return firstEntry.isEmpty ? "Crée ton code" : "Confirme ton code"
+        }
+        return "Entre ton code"
+    }
+
+    private func handle(_ code: String) -> Bool {
+        if savedPin.isEmpty {
+            if firstEntry.isEmpty {
+                firstEntry = code
+                return true
+            } else if firstEntry == code {
+                savedPin = code
+                firstEntry = ""
+                unlocked = true
+                return true
+            } else {
+                firstEntry = ""
+                return false
+            }
+        }
+        if code == savedPin {
+            unlocked = true
+            return true
+        }
+        return false
+    }
+}
+
+struct LockScreenView: View {
+    let title: String
+    let onSubmit: (String) -> Bool
+
+    @State private var input = ""
+    @State private var wrong = false
+
+    private let keys = [["1","2","3"],["4","5","6"],["7","8","9"],["","0","⌫"]]
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 28) {
+                Spacer()
+                Text(wrong ? "Code incorrect" : title)
+                    .font(.title3.weight(.semibold))
+                    .foregroundColor(wrong ? .red : .white)
+                HStack(spacing: 18) {
+                    ForEach(0..<4, id: \.self) { i in
+                        Circle()
+                            .fill(i < input.count ? Color.white : Color.clear)
+                            .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                            .frame(width: 16, height: 16)
+                    }
+                }
+                Spacer()
+                VStack(spacing: 16) {
+                    ForEach(keys, id: \.self) { row in
+                        HStack(spacing: 24) {
+                            ForEach(row, id: \.self) { key in
+                                keyButton(key)
+                            }
+                        }
+                    }
+                }
+                Spacer().frame(height: 40)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func keyButton(_ key: String) -> some View {
+        if key.isEmpty {
+            Color.clear.frame(width: 78, height: 78)
+        } else {
+            Button {
+                tap(key)
+            } label: {
+                Text(key)
+                    .font(.system(size: 30, weight: .regular))
+                    .foregroundColor(.white)
+                    .frame(width: 78, height: 78)
+                    .background(Circle().fill(Color.white.opacity(0.15)))
+            }
+        }
+    }
+
+    private func tap(_ key: String) {
+        wrong = false
+        if key == "⌫" {
+            if !input.isEmpty { input.removeLast() }
+            return
+        }
+        guard input.count < 4 else { return }
+        input += key
+        if input.count == 4 {
+            let code = input
+            input = ""
+            if !onSubmit(code) { wrong = true }
+        }
+    }
 }
