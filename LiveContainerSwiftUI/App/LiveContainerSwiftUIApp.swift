@@ -144,7 +144,6 @@ struct LockGateView<Content: View>: View {
         self.content = content()
     }
 
-    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("LCLockPin") private var savedPin = ""
     @State private var unlocked = false
     @State private var firstEntry = ""
@@ -156,8 +155,8 @@ struct LockGateView<Content: View>: View {
                 LockScreenView(title: title, onSubmit: handle)
             }
         }
-        .onChange(of: scenePhase) { phase in
-            if phase == .background && !savedPin.isEmpty {
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+            if !savedPin.isEmpty {
                 unlocked = false
             }
         }
