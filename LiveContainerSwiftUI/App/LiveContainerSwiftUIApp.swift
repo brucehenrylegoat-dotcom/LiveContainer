@@ -730,10 +730,10 @@ struct PhoneSwitcherView: View {
     }
 
     private func close(_ app: DockAppModel) {
-        if let decorated = app.view?._viewDelegate() as? DecoratedAppSceneViewController {
-            decorated.appSceneVC.terminate()
-        }
         if #available(iOS 16.0, *) {
+            if let decorated = app.view?._viewDelegate() as? DecoratedAppSceneViewController {
+                decorated.appSceneVC.terminate()
+            }
             MultitaskDockManager.shared.removeRunningApp(app.appUUID)
         }
         apps.removeAll { $0.appUUID == app.appUUID }
