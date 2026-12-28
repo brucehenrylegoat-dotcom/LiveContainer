@@ -140,7 +140,7 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
 // MARK: - Mini iPhone
 
 enum PhoneScreen {
-    case locked, pin, home, app, settings
+    case locked, pin, home, app, settings, switcher
 }
 
 struct PhoneHomeItem: Identifiable {
@@ -361,6 +361,10 @@ struct PhoneShell<Content: View>: View {
             case .settings:
                 settingsScreen
                     .transition(.move(edge: .trailing).combined(with: .opacity))
+            case .switcher:
+                PhoneSwitcherView(onBack: { screen = .app },
+                                  onOpen: { screen = .app })
+                    .transition(.opacity)
             case .app:
                 EmptyView()
             }
@@ -376,6 +380,11 @@ struct PhoneShell<Content: View>: View {
                 onImage: { img in wallpaper.saveImage(img) },
                 onVideo: { url in wallpaper.saveVideo(from: url) }
             )
+        }
+        .onChange(of: screen) { newScreen in
+            if newScreen != .app, #available(iOS 16.0, *), MultitaskManager.isMultitasking() {
+                MultitaskDockManager.shared.minimizeAllWindows()
+            }
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active && !savedPin.isEmpty {
@@ -592,14 +601,142 @@ struct PhoneShell<Content: View>: View {
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 20).onEnded { value in
-                            if value.translation.height < -40 {
-                                screen = .home
+                            let up = -value.translation.height
+                            if screen == .settings || up > 140 {
+                                if up > 40 {
+                                    screen = .home
+                                }
+                            } else if up > 40 {
+                                screen = .switcher
                             }
                         }
                     )
                     .offset(y: geo.safeAreaInsets.bottom + 2)
             }
         }
+    }
+}
+
+// MARK: - Sélecteur d'apps
+
+struct PhoneSwitcherView: View {
+    let onBack: () -> Void
+    let onOpen: () -> Void
+
+    @State private var apps: [DockAppModel] = []
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.7).ignoresSafeArea()
+            VStack(spacing: 18) {
+                Text("Apps ouvertes")
+                    .font(.headline)
+                    .foregroundColor(.white)
+                    .padding(.top, 60)
+
+                if apps.isEmpty {
+                    Spacer()
+                    Text("Aucune app ouverte en fenêtre")
+                        .foregroundColor(.white.opacity(0.8))
+                    Spacer()
+                } else {
+                    Spacer()
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 16) {
+                            ForEach(apps) { app in
+                                card(app)
+                            }
+                        }
+                        .padding(.horizontal, 24)
+                    }
+                    Spacer()
+                    Button {
+                        for app in apps {
+                            close(app)
+                        }
+                    } label: {
+                        Text("Tout fermer")
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 24)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(Color.red.opacity(0.85)))
+                    }
+                }
+
+                Button(action: onBack) {
+                    Text("Retour")
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 10)
+                        .background(Capsule().fill(Color.white.opacity(0.2)))
+                }
+                .padding(.bottom, 50)
+            }
+        }
+        .onAppear(perform: refresh)
+    }
+
+    private func card(_ app: DockAppModel) -> some View {
+        VStack(spacing: 10) {
+            Button {
+                open(app)
+            } label: {
+                VStack(spacing: 8) {
+                    if let icon = app.appInfo?.iconIsDarkIcon(false) {
+                        Image(uiImage: icon)
+                            .resizable()
+                            .frame(width: 80, height: 80)
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    } else {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color.gray.opacity(0.4))
+                            .frame(width: 80, height: 80)
+                    }
+                    Text(app.appName)
+                        .font(.caption)
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .frame(width: 100)
+                }
+            }
+            Button {
+                close(app)
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 28))
+                    .foregroundColor(.white.opacity(0.9))
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(Color.white.opacity(0.12))
+        )
+    }
+
+    private func refresh() {
+        if #available(iOS 16.0, *), MultitaskManager.isMultitasking() {
+            apps = MultitaskDockManager.shared.apps
+        } else {
+            apps = []
+        }
+    }
+
+    private func open(_ app: DockAppModel) {
+        if #available(iOS 16.0, *) {
+            _ = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: app.appUUID, from: nil)
+        }
+        onOpen()
+    }
+
+    private func close(_ app: DockAppModel) {
+        if let decorated = app.view?._viewDelegate() as? DecoratedAppSceneViewController {
+            decorated.appSceneVC.terminate()
+        }
+        if #available(iOS 16.0, *) {
+            MultitaskDockManager.shared.removeRunningApp(app.appUUID)
+        }
+        apps.removeAll { $0.appUUID == app.appUUID }
     }
 }
 
