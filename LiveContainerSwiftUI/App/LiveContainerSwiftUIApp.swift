@@ -117,7 +117,7 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
     
     var body: some Scene {
         WindowGroup(id: "Main") {
-            LockGateView {
+            PhoneShell {
                 LCTabView()
                     .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                     .environmentObject(DataManager.shared.model)
@@ -136,40 +136,186 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
     
 }
 
-// MARK: - Écran de code
+// MARK: - Mini iPhone
 
-struct LockGateView<Content: View>: View {
+enum PhoneScreen {
+    case locked, pin, home, app, settings
+}
+
+final class PhoneWallpaperStore: ObservableObject {
+    @Published var image: UIImage?
+    private let fileURL = FileManager.default
+        .urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("lc_wallpaper.jpg")
+
+    init() {
+        image = UIImage(contentsOfFile: fileURL.path)
+    }
+
+    func save(_ newImage: UIImage) {
+        if let data = newImage.jpegData(compressionQuality: 0.9) {
+            try? data.write(to: fileURL)
+        }
+        image = newImage
+    }
+}
+
+struct PhoneWallpaperView: View {
+    @ObservedObject var store: PhoneWallpaperStore
+
+    var body: some View {
+        GeometryReader { geo in
+            if let img = store.image {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+            } else {
+                LinearGradient(colors: [.indigo, .purple, .pink],
+                               startPoint: .topLeading,
+                               endPoint: .bottomTrailing)
+            }
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct PhoneImagePicker: UIViewControllerRepresentable {
+    let onPick: (UIImage) -> Void
+    @Environment(\.presentationMode) private var presentationMode
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .photoLibrary
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: PhoneImagePicker
+        init(_ parent: PhoneImagePicker) {
+            self.parent = parent
+        }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let img = info[.originalImage] as? UIImage {
+                parent.onPick(img)
+            }
+            parent.presentationMode.wrappedValue.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.presentationMode.wrappedValue.dismiss()
+        }
+    }
+}
+
+struct PhoneShell<Content: View>: View {
     let content: Content
     init(@ViewBuilder content: () -> Content) {
         self.content = content()
     }
 
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("LCLockPin") private var savedPin = ""
-    @State private var unlocked = false
+    @StateObject private var wallpaper = PhoneWallpaperStore()
+    @State private var screen: PhoneScreen = (UserDefaults.standard.string(forKey: "LCLockPin") ?? "").isEmpty ? .pin : .locked
     @State private var firstEntry = ""
+    @State private var showPicker = false
 
     var body: some View {
         ZStack {
+            PhoneWallpaperView(store: wallpaper)
+
             content
-            if !unlocked {
-                LockScreenView(title: title, onSubmit: handle)
+                .opacity(screen == .app ? 1 : 0)
+                .allowsHitTesting(screen == .app)
+
+            switch screen {
+            case .locked:
+                lockScreen
+            case .pin:
+                PhonePinView(title: pinTitle,
+                             onSubmit: handlePin,
+                             onCancel: savedPin.isEmpty ? nil : { screen = .locked })
+            case .home:
+                homeScreen
+            case .settings:
+                settingsScreen
+            case .app:
+                EmptyView()
+            }
+
+            if screen == .app || screen == .settings {
+                homeBar
+            }
+        }
+        .sheet(isPresented: $showPicker) {
+            PhoneImagePicker { img in
+                wallpaper.save(img)
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active && !savedPin.isEmpty {
+                screen = .locked
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
             if !savedPin.isEmpty {
-                unlocked = false
+                screen = .locked
             }
         }
     }
 
-    private var title: String {
+    // MARK: Écran verrouillé
+
+    private var lockScreen: some View {
+        ZStack {
+            Color.black.opacity(0.15).ignoresSafeArea()
+            VStack(spacing: 6) {
+                Text(Date(), format: .dateTime.weekday(.wide).day().month(.wide))
+                    .font(.title3.weight(.medium))
+                Text(Date(), style: .time)
+                    .font(.system(size: 84, weight: .semibold))
+                Spacer()
+                Text("Glisse vers le haut pour déverrouiller")
+                    .font(.footnote)
+                    .padding(.bottom, 30)
+            }
+            .foregroundColor(.white)
+            .padding(.top, 80)
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 30).onEnded { value in
+                if value.translation.height < -80 {
+                    screen = .pin
+                }
+            }
+        )
+        .onLongPressGesture(minimumDuration: 0.8) {
+            showPicker = true
+        }
+    }
+
+    // MARK: Code
+
+    private var pinTitle: String {
         if savedPin.isEmpty {
             return firstEntry.isEmpty ? "Crée ton code" : "Confirme ton code"
         }
         return "Entre ton code"
     }
 
-    private func handle(_ code: String) -> Bool {
+    private func handlePin(_ code: String) -> Bool {
         if savedPin.isEmpty {
             if firstEntry.isEmpty {
                 firstEntry = code
@@ -177,7 +323,7 @@ struct LockGateView<Content: View>: View {
             } else if firstEntry == code {
                 savedPin = code
                 firstEntry = ""
-                unlocked = true
+                screen = .home
                 return true
             } else {
                 firstEntry = ""
@@ -185,16 +331,124 @@ struct LockGateView<Content: View>: View {
             }
         }
         if code == savedPin {
-            unlocked = true
+            screen = .home
             return true
         }
         return false
     }
+
+    // MARK: Accueil
+
+    private var homeScreen: some View {
+        ZStack {
+            Color.black.opacity(0.2).ignoresSafeArea()
+            VStack {
+                HStack(alignment: .top, spacing: 28) {
+                    appIcon(name: "LiveContainer", symbol: "shippingbox.fill", colors: [.blue, .cyan]) {
+                        screen = .app
+                    }
+                    appIcon(name: "Réglages", symbol: "gearshape.fill", colors: [.gray, .black]) {
+                        screen = .settings
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 28)
+                .padding(.top, 70)
+                Spacer()
+            }
+        }
+    }
+
+    private func appIcon(name: String, symbol: String, colors: [Color], action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 30))
+                    .foregroundColor(.white)
+                    .frame(width: 66, height: 66)
+                    .background(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
+                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                Text(name)
+                    .font(.caption)
+                    .foregroundColor(.white)
+            }
+        }
+    }
+
+    // MARK: Réglages
+
+    private var settingsScreen: some View {
+        ZStack {
+            Color(.systemBackground).ignoresSafeArea()
+            VStack(spacing: 0) {
+                Text("Réglages")
+                    .font(.headline)
+                    .padding(.top, 20)
+                    .padding(.bottom, 12)
+                List {
+                    Section(header: Text("Général")) {
+                        HStack {
+                            Text("Version d'iOS")
+                            Spacer()
+                            Text(UIDevice.current.systemVersion)
+                                .foregroundColor(.secondary)
+                        }
+                        HStack {
+                            Text("Appareil")
+                            Spacer()
+                            Text(UIDevice.current.model)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    Section(header: Text("Personnalisation")) {
+                        Button("Changer le fond d'écran") {
+                            showPicker = true
+                        }
+                        Button("Changer le code") {
+                            savedPin = ""
+                            firstEntry = ""
+                            screen = .pin
+                        }
+                    }
+                    Section(header: Text("Bientôt")) {
+                        Text("Installation d'IPA")
+                            .foregroundColor(.secondary)
+                        Text("Fond d'écran vidéo")
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .padding(.bottom, 30)
+            }
+        }
+    }
+
+    // MARK: Barre du bas
+
+    private var homeBar: some View {
+        VStack {
+            Spacer()
+            Capsule()
+                .fill(Color.white.opacity(0.9))
+                .frame(width: 140, height: 5)
+                .shadow(radius: 2)
+                .padding(.vertical, 12)
+                .padding(.horizontal, 40)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 20).onEnded { value in
+                        if value.translation.height < -40 {
+                            screen = .home
+                        }
+                    }
+                )
+        }
+    }
 }
 
-struct LockScreenView: View {
+struct PhonePinView: View {
     let title: String
     let onSubmit: (String) -> Bool
+    var onCancel: (() -> Void)? = nil
 
     @State private var input = ""
     @State private var wrong = false
@@ -203,7 +457,7 @@ struct LockScreenView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color.black.opacity(0.6).ignoresSafeArea()
             VStack(spacing: 28) {
                 Spacer()
                 Text(wrong ? "Code incorrect" : title)
@@ -227,7 +481,14 @@ struct LockScreenView: View {
                         }
                     }
                 }
-                Spacer().frame(height: 40)
+                if let onCancel {
+                    Button("Annuler", action: onCancel)
+                        .foregroundColor(.white)
+                        .padding(.top, 4)
+                } else {
+                    Spacer().frame(height: 28)
+                }
+                Spacer().frame(height: 24)
             }
         }
     }
