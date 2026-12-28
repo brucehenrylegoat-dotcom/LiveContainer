@@ -580,25 +580,26 @@ struct PhoneShell<Content: View>: View {
     // MARK: Barre du bas
 
     private var homeBar: some View {
-        VStack {
-            Spacer()
-            Capsule()
-                .fill(Color.white.opacity(0.9))
-                .frame(width: 140, height: 5)
-                .shadow(radius: 2)
-                .padding(.vertical, 12)
-                .padding(.horizontal, 40)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 20).onEnded { value in
-                        if value.translation.height < -40 {
-                            screen = .home
+        GeometryReader { geo in
+            VStack {
+                Spacer()
+                Capsule()
+                    .fill(Color.white.opacity(0.9))
+                    .frame(width: 140, height: 5)
+                    .shadow(radius: 2)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 40)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 20).onEnded { value in
+                            if value.translation.height < -40 {
+                                screen = .home
+                            }
                         }
-                    }
-                )
+                    )
+                    .offset(y: geo.safeAreaInsets.bottom + 2)
+            }
         }
-        .ignoresSafeArea(edges: .bottom)
-        .padding(.bottom, 4)
     }
 }
 
