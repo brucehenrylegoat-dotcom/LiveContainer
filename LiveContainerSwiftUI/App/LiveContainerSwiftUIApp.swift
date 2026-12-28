@@ -5,6 +5,7 @@
 //  Created by s s on 2025/5/16.
 //
 import SwiftUI
+import AVFoundation
 
 @main
 struct LiveContainerSwiftUIApp : SwiftUI.App {
@@ -142,30 +143,122 @@ enum PhoneScreen {
     case locked, pin, home, app, settings
 }
 
+struct PhoneHomeItem: Identifiable {
+    let id: String
+    let name: String
+    let symbol: String
+    let colors: [Color]
+    let removable: Bool
+    let action: () -> Void
+}
+
 final class PhoneWallpaperStore: ObservableObject {
     @Published var image: UIImage?
-    private let fileURL = FileManager.default
-        .urls(for: .documentDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("lc_wallpaper.jpg")
+    @Published var videoURL: URL?
+    @Published var videoVersion = UUID()
+
+    private let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    private var imageFileURL: URL { docs.appendingPathComponent("lc_wallpaper.jpg") }
+    private var videoFileURL: URL { docs.appendingPathComponent("lc_wallpaper_video.mov") }
 
     init() {
-        image = UIImage(contentsOfFile: fileURL.path)
+        image = UIImage(contentsOfFile: imageFileURL.path)
+        if FileManager.default.fileExists(atPath: videoFileURL.path) {
+            videoURL = videoFileURL
+        }
     }
 
-    func save(_ newImage: UIImage) {
-        if let data = newImage.jpegData(compressionQuality: 0.9) {
-            try? data.write(to: fileURL)
+    func saveImage(_ newImage: UIImage) {
+        let small = Self.downscale(newImage, maxSide: 1600)
+        if let data = small.jpegData(compressionQuality: 0.85) {
+            try? data.write(to: imageFileURL)
         }
-        image = newImage
+        try? FileManager.default.removeItem(at: videoFileURL)
+        videoURL = nil
+        image = small
+    }
+
+    func saveVideo(from source: URL) {
+        try? FileManager.default.removeItem(at: videoFileURL)
+        do {
+            try FileManager.default.copyItem(at: source, to: videoFileURL)
+            videoURL = videoFileURL
+            videoVersion = UUID()
+        } catch {
+            NSLog("[LC] wallpaper video error:\(error)")
+        }
+    }
+
+    private static func downscale(_ image: UIImage, maxSide: CGFloat) -> UIImage {
+        let size = image.size
+        let longest = max(size.width, size.height)
+        guard longest > maxSide else { return image }
+        let ratio = maxSide / longest
+        let newSize = CGSize(width: size.width * ratio, height: size.height * ratio)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: newSize, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: newSize))
+        }
+    }
+}
+
+final class PhoneLoopingPlayerView: UIView {
+    let player = AVQueuePlayer()
+    private var looper: AVPlayerLooper?
+
+    override class var layerClass: AnyClass {
+        AVPlayerLayer.self
+    }
+
+    private var playerLayer: AVPlayerLayer {
+        layer as! AVPlayerLayer
+    }
+
+    init(url: URL) {
+        super.init(frame: .zero)
+        try? AVAudioSession.sharedInstance().setCategory(.ambient)
+        let item = AVPlayerItem(url: url)
+        looper = AVPlayerLooper(player: player, templateItem: item)
+        player.isMuted = true
+        playerLayer.player = player
+        playerLayer.videoGravity = .resizeAspectFill
+        player.play()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+struct PhoneVideoView: UIViewRepresentable {
+    let url: URL
+    let playing: Bool
+
+    func makeUIView(context: Context) -> PhoneLoopingPlayerView {
+        PhoneLoopingPlayerView(url: url)
+    }
+
+    func updateUIView(_ uiView: PhoneLoopingPlayerView, context: Context) {
+        if playing {
+            uiView.player.play()
+        } else {
+            uiView.player.pause()
+        }
     }
 }
 
 struct PhoneWallpaperView: View {
     @ObservedObject var store: PhoneWallpaperStore
+    let playing: Bool
 
     var body: some View {
         GeometryReader { geo in
-            if let img = store.image {
+            if let url = store.videoURL {
+                PhoneVideoView(url: url, playing: playing)
+                    .id(store.videoVersion)
+                    .frame(width: geo.size.width, height: geo.size.height)
+            } else if let img = store.image {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
@@ -181,13 +274,15 @@ struct PhoneWallpaperView: View {
     }
 }
 
-struct PhoneImagePicker: UIViewControllerRepresentable {
-    let onPick: (UIImage) -> Void
+struct PhoneMediaPicker: UIViewControllerRepresentable {
+    let onImage: (UIImage) -> Void
+    let onVideo: (URL) -> Void
     @Environment(\.presentationMode) private var presentationMode
 
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let picker = UIImagePickerController()
         picker.sourceType = .photoLibrary
+        picker.mediaTypes = ["public.image", "public.movie"]
         picker.delegate = context.coordinator
         return picker
     }
@@ -199,15 +294,17 @@ struct PhoneImagePicker: UIViewControllerRepresentable {
     }
 
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let parent: PhoneImagePicker
-        init(_ parent: PhoneImagePicker) {
+        let parent: PhoneMediaPicker
+        init(_ parent: PhoneMediaPicker) {
             self.parent = parent
         }
 
         func imagePickerController(_ picker: UIImagePickerController,
                                    didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            if let img = info[.originalImage] as? UIImage {
-                parent.onPick(img)
+            if let videoURL = info[.mediaURL] as? URL {
+                parent.onVideo(videoURL)
+            } else if let img = info[.originalImage] as? UIImage {
+                parent.onImage(img)
             }
             parent.presentationMode.wrappedValue.dismiss()
         }
@@ -215,6 +312,14 @@ struct PhoneImagePicker: UIViewControllerRepresentable {
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
             parent.presentationMode.wrappedValue.dismiss()
         }
+    }
+}
+
+struct PhoneIconButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }
 
@@ -226,6 +331,7 @@ struct PhoneShell<Content: View>: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("LCLockPin") private var savedPin = ""
+    @AppStorage("LCShowLCIcon") private var showLCIcon = true
     @StateObject private var wallpaper = PhoneWallpaperStore()
     @State private var screen: PhoneScreen = (UserDefaults.standard.string(forKey: "LCLockPin") ?? "").isEmpty ? .pin : .locked
     @State private var firstEntry = ""
@@ -233,7 +339,8 @@ struct PhoneShell<Content: View>: View {
 
     var body: some View {
         ZStack {
-            PhoneWallpaperView(store: wallpaper)
+            PhoneWallpaperView(store: wallpaper,
+                               playing: scenePhase == .active && screen != .app)
 
             content
                 .opacity(screen == .app ? 1 : 0)
@@ -242,26 +349,33 @@ struct PhoneShell<Content: View>: View {
             switch screen {
             case .locked:
                 lockScreen
+                    .transition(.move(edge: .top).combined(with: .opacity))
             case .pin:
                 PhonePinView(title: pinTitle,
                              onSubmit: handlePin,
                              onCancel: savedPin.isEmpty ? nil : { screen = .locked })
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             case .home:
                 homeScreen
+                    .transition(.scale(scale: 1.08).combined(with: .opacity))
             case .settings:
                 settingsScreen
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
             case .app:
                 EmptyView()
             }
 
             if screen == .app || screen == .settings {
                 homeBar
+                    .transition(.opacity)
             }
         }
+        .animation(.spring(response: 0.4, dampingFraction: 0.88), value: screen)
         .sheet(isPresented: $showPicker) {
-            PhoneImagePicker { img in
-                wallpaper.save(img)
-            }
+            PhoneMediaPicker(
+                onImage: { img in wallpaper.saveImage(img) },
+                onVideo: { url in wallpaper.saveVideo(from: url) }
+            )
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active && !savedPin.isEmpty {
@@ -339,38 +453,78 @@ struct PhoneShell<Content: View>: View {
 
     // MARK: Accueil
 
-    private var homeScreen: some View {
-        ZStack {
-            Color.black.opacity(0.2).ignoresSafeArea()
-            VStack {
-                HStack(alignment: .top, spacing: 28) {
-                    appIcon(name: "LiveContainer", symbol: "shippingbox.fill", colors: [.blue, .cyan]) {
-                        screen = .app
-                    }
-                    appIcon(name: "Réglages", symbol: "gearshape.fill", colors: [.gray, .black]) {
-                        screen = .settings
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 28)
-                .padding(.top, 70)
-                Spacer()
-            }
+    private var homeItems: [PhoneHomeItem] {
+        var items: [PhoneHomeItem] = []
+        if showLCIcon {
+            items.append(PhoneHomeItem(id: "lc",
+                                       name: "LiveContainer",
+                                       symbol: "shippingbox.fill",
+                                       colors: [.blue, .cyan],
+                                       removable: true,
+                                       action: { screen = .app }))
+        }
+        items.append(PhoneHomeItem(id: "settings",
+                                   name: "Réglages",
+                                   symbol: "gearshape.fill",
+                                   colors: [.gray, .black],
+                                   removable: false,
+                                   action: { screen = .settings }))
+        return items
+    }
+
+    private var homePages: [[PhoneHomeItem]] {
+        let items = homeItems
+        let perPage = 20
+        return stride(from: 0, to: items.count, by: perPage).map { start in
+            Array(items[start..<min(start + perPage, items.count)])
         }
     }
 
-    private func appIcon(name: String, symbol: String, colors: [Color], action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private var homeScreen: some View {
+        ZStack {
+            Color.black.opacity(0.2).ignoresSafeArea()
+            TabView {
+                ForEach(homePages.indices, id: \.self) { index in
+                    VStack {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
+                                  spacing: 24) {
+                            ForEach(homePages[index]) { item in
+                                appIcon(item)
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 70)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: homePages.count > 1 ? .always : .never))
+        }
+    }
+
+    private func appIcon(_ item: PhoneHomeItem) -> some View {
+        Button(action: item.action) {
             VStack(spacing: 6) {
-                Image(systemName: symbol)
+                Image(systemName: item.symbol)
                     .font(.system(size: 30))
                     .foregroundColor(.white)
                     .frame(width: 66, height: 66)
-                    .background(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
+                    .background(LinearGradient(colors: item.colors, startPoint: .top, endPoint: .bottom))
                     .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                Text(name)
+                Text(item.name)
                     .font(.caption)
                     .foregroundColor(.white)
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(PhoneIconButtonStyle())
+        .contextMenu {
+            if item.removable {
+                Button(role: .destructive) {
+                    showLCIcon = false
+                } label: {
+                    Label("Retirer de l'écran d'accueil", systemImage: "minus.circle")
+                }
             }
         }
     }
@@ -400,8 +554,11 @@ struct PhoneShell<Content: View>: View {
                                 .foregroundColor(.secondary)
                         }
                     }
+                    Section(header: Text("Écran d'accueil")) {
+                        Toggle("Afficher LiveContainer", isOn: $showLCIcon)
+                    }
                     Section(header: Text("Personnalisation")) {
-                        Button("Changer le fond d'écran") {
+                        Button("Changer le fond d'écran (photo ou vidéo)") {
                             showPicker = true
                         }
                         Button("Changer le code") {
@@ -412,8 +569,6 @@ struct PhoneShell<Content: View>: View {
                     }
                     Section(header: Text("Bientôt")) {
                         Text("Installation d'IPA")
-                            .foregroundColor(.secondary)
-                        Text("Fond d'écran vidéo")
                             .foregroundColor(.secondary)
                     }
                 }
@@ -442,6 +597,8 @@ struct PhoneShell<Content: View>: View {
                     }
                 )
         }
+        .ignoresSafeArea(edges: .bottom)
+        .padding(.bottom, 4)
     }
 }
 
@@ -507,6 +664,7 @@ struct PhonePinView: View {
                     .frame(width: 78, height: 78)
                     .background(Circle().fill(Color.white.opacity(0.15)))
             }
+            .buttonStyle(PhoneIconButtonStyle())
         }
     }
 
