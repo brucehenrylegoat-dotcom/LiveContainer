@@ -1,0 +1,29 @@
+workflows:
+  livecontainer:
+    name: LiveContainer
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      vars:
+        scheme: LiveContainer
+        archive_path: archive
+    scripts:
+      - name: Submodules
+        script: git submodule update --init --recursive
+      - name: Archive
+        script: |
+          set -e
+          if ls -d *.xcworkspace >/dev/null 2>&1; then
+            FILE=$(ls -d *.xcworkspace | head -n 1)
+            TYPE=workspace
+          else
+            FILE=$(ls -d *.xcodeproj | head -n 1)
+            TYPE=project
+          fi
+          xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -"$TYPE" "$FILE" -sdk iphoneos -arch arm64 -configuration Release
+      - name: Create IPA
+        script: sh .github/build_github.sh
+    artifacts:
+      - LiveContainer.ipa
+      - LiveContainer+SideStore.ipa
