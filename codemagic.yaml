@@ -24,6 +24,9 @@ workflows:
           xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -"$TYPE" "$FILE" -sdk iphoneos -arch arm64 -configuration Release
       - name: Create IPA
         script: sh .github/build_github.sh
+      - name: Zip IPA
+        script: zip LiveContainer-ipa.zip *.ipa
     artifacts:
+      - LiveContainer-ipa.zip
       - LiveContainer.ipa
       - LiveContainer+SideStore.ipa
