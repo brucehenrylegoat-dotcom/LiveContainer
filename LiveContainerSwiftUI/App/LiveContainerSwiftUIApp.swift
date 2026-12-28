@@ -6,6 +6,7 @@
 //
 import SwiftUI
 import AVFoundation
+import UniformTypeIdentifiers
 
 @main
 struct LiveContainerSwiftUIApp : SwiftUI.App {
@@ -143,6 +144,11 @@ enum PhoneScreen {
     case locked, pin, home, app, settings, switcher
 }
 
+enum PhoneSheet: Int, Identifiable {
+    case wallpaper, ipa
+    var id: Int { rawValue }
+}
+
 struct PhoneHomeItem: Identifiable {
     let id: String
     let name: String
@@ -150,6 +156,7 @@ struct PhoneHomeItem: Identifiable {
     let colors: [Color]
     let removable: Bool
     let action: () -> Void
+    var icon: UIImage? = nil
 }
 
 final class PhoneWallpaperStore: ObservableObject {
@@ -315,6 +322,37 @@ struct PhoneMediaPicker: UIViewControllerRepresentable {
     }
 }
 
+struct PhoneIPAPicker: UIViewControllerRepresentable {
+    let onPick: (URL) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        var types: [UTType] = [UTType(filenameExtension: "ipa"), UTType(filenameExtension: "tipa")].compactMap { $0 }
+        types.append(.data)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let parent: PhoneIPAPicker
+        init(_ parent: PhoneIPAPicker) {
+            self.parent = parent
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let url = urls.first {
+                parent.onPick(url)
+            }
+        }
+    }
+}
+
 struct PhoneIconButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -333,9 +371,10 @@ struct PhoneShell<Content: View>: View {
     @AppStorage("LCLockPin") private var savedPin = ""
     @AppStorage("LCShowLCIcon") private var showLCIcon = true
     @StateObject private var wallpaper = PhoneWallpaperStore()
+    @ObservedObject private var lcModel = DataManager.shared.model
     @State private var screen: PhoneScreen = (UserDefaults.standard.string(forKey: "LCLockPin") ?? "").isEmpty ? .pin : .locked
     @State private var firstEntry = ""
-    @State private var showPicker = false
+    @State private var activeSheet: PhoneSheet?
 
     var body: some View {
         ZStack {
@@ -375,11 +414,20 @@ struct PhoneShell<Content: View>: View {
             }
         }
         .animation(.spring(response: 0.4, dampingFraction: 0.88), value: screen)
-        .sheet(isPresented: $showPicker) {
-            PhoneMediaPicker(
-                onImage: { img in wallpaper.saveImage(img) },
-                onVideo: { url in wallpaper.saveVideo(from: url) }
-            )
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .wallpaper:
+                PhoneMediaPicker(
+                    onImage: { img in wallpaper.saveImage(img) },
+                    onVideo: { url in wallpaper.saveVideo(from: url) }
+                )
+            case .ipa:
+                PhoneIPAPicker { url in
+                    DataManager.shared.model.appRequest = .install(url)
+                    screen = .app
+                    activeSheet = nil
+                }
+            }
         }
         .onChange(of: screen) { newScreen in
             if newScreen != .app, #available(iOS 16.0, *), MultitaskManager.isMultitasking() {
@@ -425,7 +473,7 @@ struct PhoneShell<Content: View>: View {
             }
         )
         .onLongPressGesture(minimumDuration: 0.8) {
-            showPicker = true
+            activeSheet = .wallpaper
         }
     }
 
@@ -462,6 +510,17 @@ struct PhoneShell<Content: View>: View {
 
     // MARK: Accueil
 
+    private func launch(_ app: LCAppModel) {
+        screen = .app
+        Task { @MainActor in
+            do {
+                try await app.runApp(multitask: true, containerFolderName: nil)
+            } catch {
+                NSLog("[LC] launch error:\(error)")
+            }
+        }
+    }
+
     private var homeItems: [PhoneHomeItem] {
         var items: [PhoneHomeItem] = []
         if showLCIcon {
@@ -478,6 +537,16 @@ struct PhoneShell<Content: View>: View {
                                    colors: [.gray, .black],
                                    removable: false,
                                    action: { screen = .settings }))
+        for app in lcModel.apps {
+            let icon: UIImage? = app.appInfo.iconIsDarkIcon(false)
+            items.append(PhoneHomeItem(id: app.appInfo.relativeBundlePath ?? UUID().uuidString,
+                                       name: app.appInfo.displayName() ?? "App",
+                                       symbol: "app.fill",
+                                       colors: [.gray, .black],
+                                       removable: false,
+                                       action: { launch(app) },
+                                       icon: icon))
+        }
         return items
     }
 
@@ -514,12 +583,19 @@ struct PhoneShell<Content: View>: View {
     private func appIcon(_ item: PhoneHomeItem) -> some View {
         Button(action: item.action) {
             VStack(spacing: 6) {
-                Image(systemName: item.symbol)
-                    .font(.system(size: 30))
-                    .foregroundColor(.white)
-                    .frame(width: 66, height: 66)
-                    .background(LinearGradient(colors: item.colors, startPoint: .top, endPoint: .bottom))
-                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                if let icon = item.icon {
+                    Image(uiImage: icon)
+                        .resizable()
+                        .frame(width: 66, height: 66)
+                        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                } else {
+                    Image(systemName: item.symbol)
+                        .font(.system(size: 30))
+                        .foregroundColor(.white)
+                        .frame(width: 66, height: 66)
+                        .background(LinearGradient(colors: item.colors, startPoint: .top, endPoint: .bottom))
+                        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
                 Text(item.name)
                     .font(.caption)
                     .foregroundColor(.white)
@@ -563,12 +639,17 @@ struct PhoneShell<Content: View>: View {
                                 .foregroundColor(.secondary)
                         }
                     }
+                    Section(header: Text("Apps")) {
+                        Button("Installer un IPA") {
+                            activeSheet = .ipa
+                        }
+                    }
                     Section(header: Text("Écran d'accueil")) {
                         Toggle("Afficher LiveContainer", isOn: $showLCIcon)
                     }
                     Section(header: Text("Personnalisation")) {
                         Button("Changer le fond d'écran (photo ou vidéo)") {
-                            showPicker = true
+                            activeSheet = .wallpaper
                         }
                         Button("Changer le code") {
                             savedPin = ""
@@ -577,7 +658,9 @@ struct PhoneShell<Content: View>: View {
                         }
                     }
                     Section(header: Text("Bientôt")) {
-                        Text("Installation d'IPA")
+                        Text("Mise en pause des apps")
+                            .foregroundColor(.secondary)
+                        Text("Autoclicker")
                             .foregroundColor(.secondary)
                     }
                 }
