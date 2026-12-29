@@ -536,6 +536,11 @@ struct PhoneShell<Content: View>: View {
         for _ in 0..<40 {
             if let running = MultitaskDockManager.shared.apps.first(where: { $0.appName == name }) {
                 _ = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: running.appUUID, from: nil)
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if let decorated = running.view?._viewDelegate() as? DecoratedAppSceneViewController,
+                   !decorated.isMaximized {
+                    _ = decorated.perform(NSSelectorFromString("maximizeWindow"))
+                }
                 return
             }
             try? await Task.sleep(nanoseconds: 250_000_000)
