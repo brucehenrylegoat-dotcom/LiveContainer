@@ -141,7 +141,7 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
 // MARK: - Mini iPhone
 
 enum PhoneScreen {
-    case locked, pin, home, app, settings, switcher
+    case locked, pin, home, app, running, settings, switcher
 }
 
 enum PhoneSheet: Int, Identifiable {
@@ -379,7 +379,7 @@ struct PhoneShell<Content: View>: View {
     var body: some View {
         ZStack {
             PhoneWallpaperView(store: wallpaper,
-                               playing: scenePhase == .active && screen != .app)
+                               playing: scenePhase == .active && screen != .app && screen != .running)
 
             content
                 .opacity(screen == .app ? 1 : 0)
@@ -401,14 +401,14 @@ struct PhoneShell<Content: View>: View {
                 settingsScreen
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             case .switcher:
-                PhoneSwitcherView(onBack: { screen = .app },
-                                  onOpen: { screen = .app })
+                PhoneSwitcherView(onBack: { screen = .running },
+                                  onOpen: { screen = .running })
                     .transition(.opacity)
-            case .app:
+            case .app, .running:
                 EmptyView()
             }
 
-            if screen == .app || screen == .settings {
+            if screen == .app || screen == .running || screen == .settings {
                 homeBar
                     .transition(.opacity)
             }
@@ -430,8 +430,13 @@ struct PhoneShell<Content: View>: View {
             }
         }
         .onChange(of: screen) { newScreen in
-            if newScreen != .app, #available(iOS 16.0, *), MultitaskManager.isMultitasking() {
+            guard #available(iOS 16.0, *) else { return }
+            guard MultitaskManager.isMultitasking() else { return }
+            if newScreen == .app || newScreen == .running {
+                MultitaskDockManager.shared.showDock()
+            } else {
                 MultitaskDockManager.shared.minimizeAllWindows()
+                MultitaskDockManager.shared.hideDock()
             }
         }
         .onChange(of: scenePhase) { phase in
@@ -511,13 +516,29 @@ struct PhoneShell<Content: View>: View {
     // MARK: Accueil
 
     private func launch(_ app: LCAppModel) {
-        screen = .app
+        screen = .running
         Task { @MainActor in
             do {
                 try await app.runApp(multitask: true, containerFolderName: nil)
             } catch {
                 NSLog("[LC] launch error:\(error)")
             }
+            if #available(iOS 16.0, *) {
+                await bringToFront(app)
+            }
+        }
+    }
+
+    @available(iOS 16.0, *)
+    @MainActor
+    private func bringToFront(_ app: LCAppModel) async {
+        let name = app.appInfo.displayName()
+        for _ in 0..<40 {
+            if let running = MultitaskDockManager.shared.apps.first(where: { $0.appName == name }) {
+                _ = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: running.appUUID, from: nil)
+                return
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
         }
     }
 
