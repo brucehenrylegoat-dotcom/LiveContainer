@@ -376,10 +376,18 @@ struct PhoneShell<Content: View>: View {
     @State private var firstEntry = ""
     @State private var activeSheet: PhoneSheet?
 
+    private var showWallpaper: Bool {
+        wallpaper.videoURL == nil || (screen != .app && screen != .running)
+    }
+
     var body: some View {
         ZStack {
-            PhoneWallpaperView(store: wallpaper,
-                               playing: scenePhase == .active && screen != .app && screen != .running)
+            Color.black.ignoresSafeArea()
+
+            if showWallpaper {
+                PhoneWallpaperView(store: wallpaper,
+                                   playing: scenePhase == .active)
+            }
 
             content
                 .opacity(screen == .app ? 1 : 0)
@@ -534,9 +542,12 @@ struct PhoneShell<Content: View>: View {
     private func bringToFront(_ app: LCAppModel) async {
         let name = app.appInfo.displayName()
         for _ in 0..<40 {
+            let host = MultitaskDockManager.shared.windowHostingView
+            host.superview?.bringSubviewToFront(host)
             if let running = MultitaskDockManager.shared.apps.first(where: { $0.appName == name }) {
                 _ = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: running.appUUID, from: nil)
                 try? await Task.sleep(nanoseconds: 500_000_000)
+                host.superview?.bringSubviewToFront(host)
                 if let decorated = running.view?._viewDelegate() as? DecoratedAppSceneViewController,
                    !decorated.isMaximized {
                     _ = decorated.perform(NSSelectorFromString("maximizeWindow"))
