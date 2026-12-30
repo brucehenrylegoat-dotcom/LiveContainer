@@ -555,27 +555,24 @@ struct PhoneShell<Content: View>: View {
 
     @available(iOS 16.0, *)
     private func raiseWindowsHost(_ host: UIView) {
-        let root = host.window?.rootViewController?.view
-        if let root {
-            var current: UIView? = host
-            while let view = current, view !== root {
-                view.layer.zPosition = 1000
-                current = view.superview
-            }
+        guard let window = MultitaskDockManager.shared.keyWindow else { return }
+        if host.window == nil || host.superview !== window {
+            host.removeFromSuperview()
+            host.frame = window.bounds
+            window.addSubview(host)
         }
-        host.superview?.bringSubviewToFront(host)
+        window.bringSubviewToFront(host)
+        if let dock = MultitaskDockManager.shared.hostingController?.view, dock.superview === window {
+            window.bringSubviewToFront(dock)
+        }
     }
 
     @available(iOS 16.0, *)
     private func describe(host: UIView, view: UIView?) -> String {
-        var info = "apps:\(MultitaskDockManager.shared.apps.count) host.sub:\(host.subviews.count)"
+        var info = "apps:\(MultitaskDockManager.shared.apps.count) host.sub:\(host.subviews.count) hostwin:\(host.window != nil)"
         if let view {
             let f = view.frame
             info += "\nhid:\(view.isHidden) a:\(view.alpha) win:\(view.window != nil) f:\(Int(f.origin.x)),\(Int(f.origin.y)),\(Int(f.width))x\(Int(f.height))"
-        }
-        if let siblings = host.superview?.subviews {
-            let names = siblings.map { String(String(describing: type(of: $0)).prefix(16)) }
-            info += "\nfreres: " + names.joined(separator: ", ")
         }
         return info
     }
