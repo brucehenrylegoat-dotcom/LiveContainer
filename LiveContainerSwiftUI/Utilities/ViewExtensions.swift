@@ -415,3 +415,181 @@ struct LCTabBarItemView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
+// MARK: - Outils du faux iPhone (rafraîchir, pause des apps)
+
+import SwiftUI
+import UIKit
+
+final class PhoneTools: NSObject, ObservableObject {
+    static let shared = PhoneTools()
+
+    @Published var token = UUID()
+    @Published var pausedNames: Set<String>
+
+    private var timer: Timer?
+    private var pausedState: [String: Bool] = [:]
+    private var gestureInstalled = false
+
+    private override init() {
+        pausedNames = Set(UserDefaults.standard.stringArray(forKey: "LCPausedApps") ?? [])
+        super.init()
+    }
+
+    // MARK: Démarrage
+
+    func start() {
+        guard timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+    }
+
+    private func tick() {
+        installGestureIfNeeded()
+        if #available(iOS 16.0, *) {
+            applyPause()
+        }
+    }
+
+    // MARK: Rafraîchir
+
+    func refreshUI() {
+        PhoneBarManager.shared.hide()
+        token = UUID()
+    }
+
+    func resetAll() {
+        if #available(iOS 16.0, *) {
+            let list = MultitaskDockManager.shared.apps
+            for app in list {
+                if let decorated = app.view?._viewDelegate() as? DecoratedAppSceneViewController {
+                    decorated.appSceneVC.terminate()
+                }
+                MultitaskDockManager.shared.removeRunningApp(app.appUUID)
+            }
+            MultitaskDockManager.shared.hideDock()
+        }
+        pausedState.removeAll()
+        refreshUI()
+    }
+
+    func restartApp() {
+        exit(0)
+    }
+
+    private func installGestureIfNeeded() {
+        guard !gestureInstalled else { return }
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+        guard let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first else { return }
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(handleRefreshGesture(_:)))
+        press.numberOfTouchesRequired = 3
+        press.minimumPressDuration = 1.0
+        press.cancelsTouchesInView = false
+        press.delaysTouchesBegan = false
+        press.delaysTouchesEnded = false
+        window.addGestureRecognizer(press)
+        gestureInstalled = true
+    }
+
+    @objc private func handleRefreshGesture(_ gesture: UILongPressGestureRecognizer) {
+        if gesture.state == .began {
+            refreshUI()
+        }
+    }
+
+    // MARK: Pause en arrière-plan
+
+    func setPaused(_ name: String, _ paused: Bool) {
+        if paused {
+            pausedNames.insert(name)
+        } else {
+            pausedNames.remove(name)
+        }
+        UserDefaults.standard.set(Array(pausedNames), forKey: "LCPausedApps")
+    }
+
+    @available(iOS 16.0, *)
+    private func applyPause() {
+        let apps = MultitaskDockManager.shared.apps
+        let alive = Set(apps.map { $0.appUUID })
+        pausedState = pausedState.filter { alive.contains($0.key) }
+        for app in apps {
+            guard let view = app.view else { continue }
+            let visible = !view.isHidden && view.alpha > 0.1
+            let shouldPause = !visible && pausedNames.contains(app.appName)
+            if (pausedState[app.appUUID] ?? false) == shouldPause { continue }
+            pausedState[app.appUUID] = shouldPause
+            setForeground(!shouldPause, for: view)
+        }
+    }
+
+    @available(iOS 16.0, *)
+    private func setForeground(_ foreground: Bool, for view: UIView) {
+        guard let decorated = view._viewDelegate() as? DecoratedAppSceneViewController else { return }
+        decorated.appSceneVC.updateSettings { settings in
+            guard let settings else { return }
+            settings.setValue(foreground, forKey: "foreground")
+        }
+    }
+}
+
+// Enveloppe l'écran principal : démarre les outils et permet de tout reconstruire
+struct PhoneToolsShell<Content: View>: View {
+    let content: Content
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    @ObservedObject private var tools = PhoneTools.shared
+
+    var body: some View {
+        PhoneShell { content }
+            .id(tools.token)
+            .onAppear { tools.start() }
+    }
+}
+
+// Sections ajoutées dans l'app Réglages
+struct PhoneToolsSection: View {
+    @ObservedObject private var tools = PhoneTools.shared
+    @ObservedObject private var lcModel = DataManager.shared.model
+    @State private var askReset = false
+    @State private var askRestart = false
+
+    var body: some View {
+        Section(header: Text("Rafraîchir"),
+                footer: Text("Si l'écran est bloqué : appui long avec 3 doigts pendant 1 seconde.")) {
+            Button("Rafraîchir l'écran") {
+                tools.refreshUI()
+            }
+            Button("Fermer toutes les apps et rafraîchir") {
+                askReset = true
+            }
+            .alert("Fermer toutes les apps ?", isPresented: $askReset) {
+                Button("Fermer", role: .destructive) { tools.resetAll() }
+                Button("Annuler", role: .cancel) {}
+            }
+            Button("Redémarrer LiveContainer") {
+                askRestart = true
+            }
+            .alert("Redémarrer LiveContainer ?", isPresented: $askRestart) {
+                Button("Redémarrer", role: .destructive) { tools.restartApp() }
+                Button("Annuler", role: .cancel) {}
+            } message: {
+                Text("L'app se ferme, tu devras la rouvrir toi-même.")
+            }
+        }
+        Section(header: Text("Pause en arrière-plan"),
+                footer: Text("Une app cochée est mise en pause quand elle est réduite (accueil, sélecteur).")) {
+            ForEach(Array(lcModel.apps.enumerated()), id: \.offset) { _, app in
+                let name = app.appInfo.displayName() ?? "App"
+                Toggle(name, isOn: Binding(
+                    get: { tools.pausedNames.contains(name) },
+                    set: { tools.setPaused(name, $0) }
+                ))
+            }
+        }
+    }
+}
