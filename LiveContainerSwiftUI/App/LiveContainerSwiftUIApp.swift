@@ -159,6 +159,25 @@ struct PhoneHomeItem: Identifiable {
     var icon: UIImage? = nil
 }
 
+// MARK: - Fenêtres d'apps : remonter devant
+
+@available(iOS 16.0, *)
+func phoneRaiseWindowsHost() {
+    let host = MultitaskDockManager.shared.windowHostingView
+    guard let rootView = MultitaskDockManager.shared.keyWindow?.rootViewController?.view else { return }
+    if host.window == nil {
+        host.removeFromSuperview()
+        host.frame = rootView.bounds
+        rootView.addSubview(host)
+    }
+    var current: UIView? = host
+    while let view = current, view !== rootView {
+        view.layer.zPosition = 1000
+        view.superview?.bringSubviewToFront(view)
+        current = view.superview
+    }
+}
+
 // MARK: - Barre du bas (UIKit, au-dessus de tout)
 
 final class PhoneBarView: UIView {
@@ -525,9 +544,10 @@ struct PhoneShell<Content: View>: View {
                 sawApp = false
             }
             guard #available(iOS 16.0, *) else { return }
-            guard MultitaskManager.isMultitasking() else { return }
             if newScreen == .app || newScreen == .running {
                 MultitaskDockManager.shared.showDock()
+            } else if newScreen == .switcher {
+                MultitaskDockManager.shared.minimizeAllWindows()
             } else {
                 MultitaskDockManager.shared.minimizeAllWindows()
                 MultitaskDockManager.shared.hideDock()
@@ -577,6 +597,12 @@ struct PhoneShell<Content: View>: View {
             PhoneBarManager.shared.show { up in
                 DispatchQueue.main.async {
                     screen = up > 140 ? .home : .switcher
+                }
+            }
+        } else if newScreen == .switcher {
+            PhoneBarManager.shared.show { _ in
+                DispatchQueue.main.async {
+                    screen = .home
                 }
             }
         } else {
@@ -669,32 +695,15 @@ struct PhoneShell<Content: View>: View {
     }
 
     @available(iOS 16.0, *)
-    private func raiseWindowsHost(_ host: UIView) {
-        guard let rootView = MultitaskDockManager.shared.keyWindow?.rootViewController?.view else { return }
-        if host.window == nil {
-            host.removeFromSuperview()
-            host.frame = rootView.bounds
-            rootView.addSubview(host)
-        }
-        var current: UIView? = host
-        while let view = current, view !== rootView {
-            view.layer.zPosition = 1000
-            view.superview?.bringSubviewToFront(view)
-            current = view.superview
-        }
-    }
-
-    @available(iOS 16.0, *)
     @MainActor
     private func bringToFront(_ app: LCAppModel) async {
         let name = app.appInfo.displayName()
-        let host = MultitaskDockManager.shared.windowHostingView
         for _ in 0..<40 {
-            raiseWindowsHost(host)
+            phoneRaiseWindowsHost()
             if let running = MultitaskDockManager.shared.apps.first(where: { $0.appName == name }) {
                 _ = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: running.appUUID, from: nil)
                 try? await Task.sleep(nanoseconds: 500_000_000)
-                raiseWindowsHost(host)
+                phoneRaiseWindowsHost()
                 running.view?.isHidden = false
                 running.view?.alpha = 1
                 if let decorated = running.view?._viewDelegate() as? DecoratedAppSceneViewController,
@@ -889,6 +898,8 @@ struct PhoneSwitcherView: View {
 
     @State private var apps: [DockAppModel] = []
 
+    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
     var body: some View {
         ZStack {
             Color.black.opacity(0.7).ignoresSafeArea()
@@ -934,10 +945,13 @@ struct PhoneSwitcherView: View {
                         .padding(.vertical, 10)
                         .background(Capsule().fill(Color.white.opacity(0.2)))
                 }
-                .padding(.bottom, 50)
+                .padding(.bottom, 60)
             }
         }
         .onAppear(perform: refresh)
+        .onReceive(ticker) { _ in
+            refresh()
+        }
     }
 
     private func card(_ app: DockAppModel) -> some View {
@@ -963,6 +977,7 @@ struct PhoneSwitcherView: View {
                         .frame(width: 100)
                 }
             }
+            .buttonStyle(PhoneIconButtonStyle())
             Button {
                 close(app)
             } label: {
@@ -979,7 +994,7 @@ struct PhoneSwitcherView: View {
     }
 
     private func refresh() {
-        if #available(iOS 16.0, *), MultitaskManager.isMultitasking() {
+        if #available(iOS 16.0, *) {
             apps = MultitaskDockManager.shared.apps
         } else {
             apps = []
@@ -988,7 +1003,18 @@ struct PhoneSwitcherView: View {
 
     private func open(_ app: DockAppModel) {
         if #available(iOS 16.0, *) {
+            phoneRaiseWindowsHost()
             _ = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: app.appUUID, from: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                phoneRaiseWindowsHost()
+                app.view?.isHidden = false
+                app.view?.alpha = 1
+                app.view?.transform = .identity
+                if let decorated = app.view?._viewDelegate() as? DecoratedAppSceneViewController,
+                   !decorated.isMaximized {
+                    _ = decorated.perform(NSSelectorFromString("maximizeWindow"))
+                }
+            }
         }
         onOpen()
     }
