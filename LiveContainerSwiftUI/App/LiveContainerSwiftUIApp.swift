@@ -453,6 +453,10 @@ struct PhoneShell<Content: View>: View {
     @State private var screen: PhoneScreen = (UserDefaults.standard.string(forKey: "LCLockPin") ?? "").isEmpty ? .pin : .locked
     @State private var firstEntry = ""
     @State private var activeSheet: PhoneSheet?
+    @State private var launchDate = Date()
+    @State private var sawApp = false
+
+    private let ticker = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     private var showWallpaper: Bool {
         wallpaper.videoURL == nil || (screen != .app && screen != .running)
@@ -517,6 +521,9 @@ struct PhoneShell<Content: View>: View {
         }
         .onChange(of: screen) { newScreen in
             updatePhoneBar(for: newScreen)
+            if newScreen == .home {
+                sawApp = false
+            }
             guard #available(iOS 16.0, *) else { return }
             guard MultitaskManager.isMultitasking() else { return }
             if newScreen == .app || newScreen == .running {
@@ -535,6 +542,31 @@ struct PhoneShell<Content: View>: View {
             if !savedPin.isEmpty {
                 screen = .locked
             }
+        }
+        .onReceive(ticker) { _ in
+            checkRunningApps()
+        }
+    }
+
+    // MARK: Surveillance des apps ouvertes
+
+    private func checkRunningApps() {
+        if screen == .app {
+            sawApp = false
+            return
+        }
+        guard screen == .running || screen == .switcher else { return }
+        guard #available(iOS 16.0, *) else { return }
+        let count = MultitaskDockManager.shared.apps.count
+        if count > 0 {
+            sawApp = true
+            return
+        }
+        if sawApp {
+            sawApp = false
+            screen = .home
+        } else if screen == .running && Date().timeIntervalSince(launchDate) > 15 {
+            screen = .home
         }
     }
 
@@ -621,6 +653,8 @@ struct PhoneShell<Content: View>: View {
         UserDefaults.standard.set(true, forKey: "LCLaunchMultitaskMaximized")
         LCUtils.appGroupUserDefault.set(true, forKey: "LCLaunchMultitaskMaximized")
         UserDefaults.lcShared().set(true, forKey: "LCLaunchMultitaskMaximized")
+        launchDate = Date()
+        sawApp = false
         screen = .running
         Task { @MainActor in
             do {
