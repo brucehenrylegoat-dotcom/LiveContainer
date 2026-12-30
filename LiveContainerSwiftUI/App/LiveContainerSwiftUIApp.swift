@@ -555,15 +555,17 @@ struct PhoneShell<Content: View>: View {
 
     @available(iOS 16.0, *)
     private func raiseWindowsHost(_ host: UIView) {
-        guard let window = MultitaskDockManager.shared.keyWindow else { return }
-        if host.window == nil || host.superview !== window {
+        guard let rootView = MultitaskDockManager.shared.keyWindow?.rootViewController?.view else { return }
+        if host.window == nil {
             host.removeFromSuperview()
-            host.frame = window.bounds
-            window.addSubview(host)
+            host.frame = rootView.bounds
+            rootView.addSubview(host)
         }
-        window.bringSubviewToFront(host)
-        if let dock = MultitaskDockManager.shared.hostingController?.view, dock.superview === window {
-            window.bringSubviewToFront(dock)
+        var current: UIView? = host
+        while let view = current, view !== rootView {
+            view.layer.zPosition = 1000
+            view.superview?.bringSubviewToFront(view)
+            current = view.superview
         }
     }
 
