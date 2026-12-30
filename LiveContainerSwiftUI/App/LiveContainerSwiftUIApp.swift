@@ -159,6 +159,84 @@ struct PhoneHomeItem: Identifiable {
     var icon: UIImage? = nil
 }
 
+// MARK: - Barre du bas (UIKit, au-dessus de tout)
+
+final class PhoneBarView: UIView {
+    var onSwipe: ((CGFloat) -> Void)?
+    private let capsule = CALayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        capsule.backgroundColor = UIColor.white.withAlphaComponent(0.9).cgColor
+        capsule.cornerRadius = 2.5
+        capsule.shadowOpacity = 0.4
+        capsule.shadowRadius = 2
+        capsule.shadowOffset = .zero
+        layer.addSublayer(capsule)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        addGestureRecognizer(pan)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        capsule.frame = CGRect(x: (bounds.width - 140) / 2, y: bounds.height - 10, width: 140, height: 5)
+        CATransaction.commit()
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        if gesture.state == .ended {
+            let up = -gesture.translation(in: self).y
+            if up > 40 {
+                onSwipe?(up)
+            }
+        }
+    }
+}
+
+final class PhoneBarManager {
+    static let shared = PhoneBarManager()
+    private var bar: PhoneBarView?
+
+    private func rootView() -> UIView? {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+        let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first
+        return window?.rootViewController?.view
+    }
+
+    func show(onSwipe: @escaping (CGFloat) -> Void) {
+        guard let root = rootView() else { return }
+        let bar = self.bar ?? PhoneBarView(frame: .zero)
+        self.bar = bar
+        bar.onSwipe = onSwipe
+        if bar.superview !== root {
+            root.addSubview(bar)
+        }
+        let width: CGFloat = 220
+        let height: CGFloat = 44
+        bar.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin]
+        bar.frame = CGRect(x: (root.bounds.width - width) / 2,
+                           y: root.bounds.height - height,
+                           width: width,
+                           height: height)
+        bar.layer.zPosition = 3000
+        bar.isHidden = false
+        root.bringSubviewToFront(bar)
+    }
+
+    func hide() {
+        bar?.isHidden = true
+    }
+}
+
 final class PhoneWallpaperStore: ObservableObject {
     @Published var image: UIImage?
     @Published var videoURL: URL?
@@ -375,7 +453,6 @@ struct PhoneShell<Content: View>: View {
     @State private var screen: PhoneScreen = (UserDefaults.standard.string(forKey: "LCLockPin") ?? "").isEmpty ? .pin : .locked
     @State private var firstEntry = ""
     @State private var activeSheet: PhoneSheet?
-    @State private var debugInfo = ""
 
     private var showWallpaper: Bool {
         wallpaper.videoURL == nil || (screen != .app && screen != .running)
@@ -417,20 +494,7 @@ struct PhoneShell<Content: View>: View {
                 EmptyView()
             }
 
-            if screen == .running && !debugInfo.isEmpty {
-                VStack {
-                    Text(debugInfo)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(.green)
-                        .padding(6)
-                        .background(Color.black.opacity(0.75))
-                    Spacer()
-                }
-                .padding(.top, 60)
-                .allowsHitTesting(false)
-            }
-
-            if screen == .app || screen == .running || screen == .settings {
+            if screen == .settings {
                 homeBar
                     .transition(.opacity)
             }
@@ -452,6 +516,7 @@ struct PhoneShell<Content: View>: View {
             }
         }
         .onChange(of: screen) { newScreen in
+            updatePhoneBar(for: newScreen)
             guard #available(iOS 16.0, *) else { return }
             guard MultitaskManager.isMultitasking() else { return }
             if newScreen == .app || newScreen == .running {
@@ -470,6 +535,20 @@ struct PhoneShell<Content: View>: View {
             if !savedPin.isEmpty {
                 screen = .locked
             }
+        }
+    }
+
+    // MARK: Barre du bas (écrans app)
+
+    private func updatePhoneBar(for newScreen: PhoneScreen) {
+        if newScreen == .app || newScreen == .running {
+            PhoneBarManager.shared.show { up in
+                DispatchQueue.main.async {
+                    screen = up > 140 ? .home : .switcher
+                }
+            }
+        } else {
+            PhoneBarManager.shared.hide()
         }
     }
 
@@ -538,13 +617,15 @@ struct PhoneShell<Content: View>: View {
     // MARK: Accueil
 
     private func launch(_ app: LCAppModel) {
-        debugInfo = "lancement..."
+        // LiveContainer ouvre les fenêtres en grand si ce réglage est actif
+        UserDefaults.standard.set(true, forKey: "LCLaunchMultitaskMaximized")
+        LCUtils.appGroupUserDefault.set(true, forKey: "LCLaunchMultitaskMaximized")
+        UserDefaults.lcShared().set(true, forKey: "LCLaunchMultitaskMaximized")
         screen = .running
         Task { @MainActor in
             do {
                 try await app.runApp(multitask: true, containerFolderName: nil)
             } catch {
-                debugInfo = "erreur: \(error.localizedDescription)"
                 NSLog("[LC] launch error:\(error)")
             }
             if #available(iOS 16.0, *) {
@@ -570,16 +651,6 @@ struct PhoneShell<Content: View>: View {
     }
 
     @available(iOS 16.0, *)
-    private func describe(host: UIView, view: UIView?) -> String {
-        var info = "apps:\(MultitaskDockManager.shared.apps.count) host.sub:\(host.subviews.count) hostwin:\(host.window != nil)"
-        if let view {
-            let f = view.frame
-            info += "\nhid:\(view.isHidden) a:\(view.alpha) win:\(view.window != nil) f:\(Int(f.origin.x)),\(Int(f.origin.y)),\(Int(f.width))x\(Int(f.height))"
-        }
-        return info
-    }
-
-    @available(iOS 16.0, *)
     @MainActor
     private func bringToFront(_ app: LCAppModel) async {
         let name = app.appInfo.displayName()
@@ -596,13 +667,10 @@ struct PhoneShell<Content: View>: View {
                    !decorated.isMaximized {
                     _ = decorated.perform(NSSelectorFromString("maximizeWindow"))
                 }
-                try? await Task.sleep(nanoseconds: 400_000_000)
-                debugInfo = describe(host: host, view: running.view)
                 return
             }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
-        debugInfo = "app introuvable apres 10 s, apps:\(MultitaskDockManager.shared.apps.count)"
     }
 
     private var homeItems: [PhoneHomeItem] {
@@ -753,7 +821,7 @@ struct PhoneShell<Content: View>: View {
         }
     }
 
-    // MARK: Barre du bas
+    // MARK: Barre du bas (Réglages)
 
     private var homeBar: some View {
         GeometryReader { geo in
@@ -768,13 +836,8 @@ struct PhoneShell<Content: View>: View {
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 20).onEnded { value in
-                            let up = -value.translation.height
-                            if screen == .settings || up > 140 {
-                                if up > 40 {
-                                    screen = .home
-                                }
-                            } else if up > 40 {
-                                screen = .switcher
+                            if -value.translation.height > 40 {
+                                screen = .home
                             }
                         }
                     )
