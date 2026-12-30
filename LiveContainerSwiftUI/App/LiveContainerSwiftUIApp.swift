@@ -178,6 +178,22 @@ func phoneRaiseWindowsHost() {
     }
 }
 
+@available(iOS 16.0, *)
+func phoneShowWindow(_ app: DockAppModel) {
+    phoneRaiseWindowsHost()
+    _ = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: app.appUUID, from: nil)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+        phoneRaiseWindowsHost()
+        app.view?.isHidden = false
+        app.view?.alpha = 1
+        app.view?.transform = .identity
+        if let decorated = app.view?._viewDelegate() as? DecoratedAppSceneViewController,
+           !decorated.isMaximized {
+            _ = decorated.perform(NSSelectorFromString("maximizeWindow"))
+        }
+    }
+}
+
 // MARK: - Barre du bas (UIKit, au-dessus de tout)
 
 final class PhoneBarView: UIView {
@@ -195,6 +211,8 @@ final class PhoneBarView: UIView {
         layer.addSublayer(capsule)
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         addGestureRecognizer(pan)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        addGestureRecognizer(tap)
     }
 
     required init?(coder: NSCoder) {
@@ -216,6 +234,10 @@ final class PhoneBarView: UIView {
                 onSwipe?(up)
             }
         }
+    }
+
+    @objc private func handleTap() {
+        onSwipe?(41)
     }
 }
 
@@ -240,7 +262,7 @@ final class PhoneBarManager {
             root.addSubview(bar)
         }
         let width: CGFloat = 220
-        let height: CGFloat = 44
+        let height: CGFloat = 70
         bar.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin]
         bar.frame = CGRect(x: (root.bounds.width - width) / 2,
                            y: root.bounds.height - height,
@@ -510,9 +532,15 @@ struct PhoneShell<Content: View>: View {
                 settingsScreen
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             case .switcher:
-                PhoneSwitcherView(onBack: { screen = .running },
-                                  onOpen: { screen = .running })
-                    .transition(.opacity)
+                PhoneSwitcherView(onBack: {
+                    if #available(iOS 16.0, *), let last = MultitaskDockManager.shared.apps.last {
+                        phoneShowWindow(last)
+                    }
+                    screen = .running
+                }, onOpen: {
+                    screen = .running
+                })
+                .transition(.opacity)
             case .app, .running:
                 EmptyView()
             }
@@ -544,10 +572,9 @@ struct PhoneShell<Content: View>: View {
                 sawApp = false
             }
             guard #available(iOS 16.0, *) else { return }
+            guard MultitaskManager.isMultitasking() else { return }
             if newScreen == .app || newScreen == .running {
                 MultitaskDockManager.shared.showDock()
-            } else if newScreen == .switcher {
-                MultitaskDockManager.shared.minimizeAllWindows()
             } else {
                 MultitaskDockManager.shared.minimizeAllWindows()
                 MultitaskDockManager.shared.hideDock()
@@ -945,7 +972,7 @@ struct PhoneSwitcherView: View {
                         .padding(.vertical, 10)
                         .background(Capsule().fill(Color.white.opacity(0.2)))
                 }
-                .padding(.bottom, 60)
+                .padding(.bottom, 80)
             }
         }
         .onAppear(perform: refresh)
@@ -994,7 +1021,7 @@ struct PhoneSwitcherView: View {
     }
 
     private func refresh() {
-        if #available(iOS 16.0, *) {
+        if #available(iOS 16.0, *), MultitaskManager.isMultitasking() {
             apps = MultitaskDockManager.shared.apps
         } else {
             apps = []
@@ -1003,18 +1030,7 @@ struct PhoneSwitcherView: View {
 
     private func open(_ app: DockAppModel) {
         if #available(iOS 16.0, *) {
-            phoneRaiseWindowsHost()
-            _ = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: app.appUUID, from: nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                phoneRaiseWindowsHost()
-                app.view?.isHidden = false
-                app.view?.alpha = 1
-                app.view?.transform = .identity
-                if let decorated = app.view?._viewDelegate() as? DecoratedAppSceneViewController,
-                   !decorated.isMaximized {
-                    _ = decorated.perform(NSSelectorFromString("maximizeWindow"))
-                }
-            }
+            phoneShowWindow(app)
         }
         onOpen()
     }
