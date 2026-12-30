@@ -375,6 +375,7 @@ struct PhoneShell<Content: View>: View {
     @State private var screen: PhoneScreen = (UserDefaults.standard.string(forKey: "LCLockPin") ?? "").isEmpty ? .pin : .locked
     @State private var firstEntry = ""
     @State private var activeSheet: PhoneSheet?
+    @State private var debugInfo = ""
 
     private var showWallpaper: Bool {
         wallpaper.videoURL == nil || (screen != .app && screen != .running)
@@ -414,6 +415,19 @@ struct PhoneShell<Content: View>: View {
                     .transition(.opacity)
             case .app, .running:
                 EmptyView()
+            }
+
+            if screen == .running && !debugInfo.isEmpty {
+                VStack {
+                    Text(debugInfo)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.green)
+                        .padding(6)
+                        .background(Color.black.opacity(0.75))
+                    Spacer()
+                }
+                .padding(.top, 60)
+                .allowsHitTesting(false)
             }
 
             if screen == .app || screen == .running || screen == .settings {
@@ -524,11 +538,13 @@ struct PhoneShell<Content: View>: View {
     // MARK: Accueil
 
     private func launch(_ app: LCAppModel) {
+        debugInfo = "lancement..."
         screen = .running
         Task { @MainActor in
             do {
                 try await app.runApp(multitask: true, containerFolderName: nil)
             } catch {
+                debugInfo = "erreur: \(error.localizedDescription)"
                 NSLog("[LC] launch error:\(error)")
             }
             if #available(iOS 16.0, *) {
@@ -538,24 +554,56 @@ struct PhoneShell<Content: View>: View {
     }
 
     @available(iOS 16.0, *)
+    private func raiseWindowsHost(_ host: UIView) {
+        let root = host.window?.rootViewController?.view
+        if let root {
+            var current: UIView? = host
+            while let view = current, view !== root {
+                view.layer.zPosition = 1000
+                current = view.superview
+            }
+        }
+        host.superview?.bringSubviewToFront(host)
+    }
+
+    @available(iOS 16.0, *)
+    private func describe(host: UIView, view: UIView?) -> String {
+        var info = "apps:\(MultitaskDockManager.shared.apps.count) host.sub:\(host.subviews.count)"
+        if let view {
+            let f = view.frame
+            info += "\nhid:\(view.isHidden) a:\(view.alpha) win:\(view.window != nil) f:\(Int(f.origin.x)),\(Int(f.origin.y)),\(Int(f.width))x\(Int(f.height))"
+        }
+        if let siblings = host.superview?.subviews {
+            let names = siblings.map { String(String(describing: type(of: $0)).prefix(16)) }
+            info += "\nfreres: " + names.joined(separator: ", ")
+        }
+        return info
+    }
+
+    @available(iOS 16.0, *)
     @MainActor
     private func bringToFront(_ app: LCAppModel) async {
         let name = app.appInfo.displayName()
+        let host = MultitaskDockManager.shared.windowHostingView
         for _ in 0..<40 {
-            let host = MultitaskDockManager.shared.windowHostingView
-            host.superview?.bringSubviewToFront(host)
+            raiseWindowsHost(host)
             if let running = MultitaskDockManager.shared.apps.first(where: { $0.appName == name }) {
                 _ = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: running.appUUID, from: nil)
                 try? await Task.sleep(nanoseconds: 500_000_000)
-                host.superview?.bringSubviewToFront(host)
+                raiseWindowsHost(host)
+                running.view?.isHidden = false
+                running.view?.alpha = 1
                 if let decorated = running.view?._viewDelegate() as? DecoratedAppSceneViewController,
                    !decorated.isMaximized {
                     _ = decorated.perform(NSSelectorFromString("maximizeWindow"))
                 }
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                debugInfo = describe(host: host, view: running.view)
                 return
             }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
+        debugInfo = "app introuvable apres 10 s, apps:\(MultitaskDockManager.shared.apps.count)"
     }
 
     private var homeItems: [PhoneHomeItem] {
