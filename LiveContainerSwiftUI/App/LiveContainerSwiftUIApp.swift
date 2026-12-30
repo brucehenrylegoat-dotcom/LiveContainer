@@ -119,7 +119,7 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
     
     var body: some Scene {
         WindowGroup(id: "Main") {
-            PhoneShell {
+           PhoneToolsShell  {
                 LCTabView()
                     .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                     .environmentObject(DataManager.shared.model)
@@ -892,6 +892,7 @@ struct PhoneShell<Content: View>: View {
                             screen = .pin
                         }
                     }
+                    PhoneToolsSection()
                     Section(header: Text("Bientôt")) {
                         Text("Mise en pause des apps")
                             .foregroundColor(.secondary)
