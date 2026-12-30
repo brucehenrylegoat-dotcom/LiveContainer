@@ -176,6 +176,8 @@ func phoneRaiseWindowsHost() {
         view.superview?.bringSubviewToFront(view)
         current = view.superview
     }
+    // la barre doit rester au-dessus des fenêtres pour recevoir les touches
+    PhoneBarManager.shared.raise()
 }
 
 @available(iOS 16.0, *)
@@ -191,6 +193,7 @@ func phoneShowWindow(_ app: DockAppModel) {
            !decorated.isMaximized {
             _ = decorated.perform(NSSelectorFromString("maximizeWindow"))
         }
+        PhoneBarManager.shared.raise()
     }
 }
 
@@ -271,6 +274,13 @@ final class PhoneBarManager {
         bar.layer.zPosition = 3000
         bar.isHidden = false
         root.bringSubviewToFront(bar)
+    }
+
+    func raise() {
+        guard let bar, !bar.isHidden, let parent = bar.superview else { return }
+        if parent.subviews.last !== bar {
+            parent.bringSubviewToFront(bar)
+        }
     }
 
     func hide() {
@@ -598,6 +608,9 @@ struct PhoneShell<Content: View>: View {
     // MARK: Surveillance des apps ouvertes
 
     private func checkRunningApps() {
+        if screen == .app || screen == .running || screen == .switcher {
+            PhoneBarManager.shared.raise()
+        }
         if screen == .app {
             sawApp = false
             return
