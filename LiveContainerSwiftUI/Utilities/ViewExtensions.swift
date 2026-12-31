@@ -525,12 +525,34 @@ final class PhoneTools: NSObject, ObservableObject {
         }
     }
 
+        private var pausedPids = Set<Int32>()
+
     @available(iOS 16.0, *)
     private func setForeground(_ foreground: Bool, for view: UIView) {
         guard let decorated = view._viewDelegate() as? DecoratedAppSceneViewController else { return }
-        decorated.appSceneVC.updateSettings { settings in
-            guard let settings else { return }
-            settings.setValue(foreground, forKey: "foreground")
+        let pid = decorated.appSceneVC.pid
+        if !foreground {
+            decorated.appSceneVC.updateSettings { settings in
+                guard let settings else { return }
+                settings.setValue(false, forKey: "foreground")
+            }
+            if pid > 0 {
+                pausedPids.insert(pid)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    if self?.pausedPids.contains(pid) == true {
+                        _ = kill(pid, SIGSTOP)
+                    }
+                }
+            }
+        } else {
+            if pid > 0 {
+                pausedPids.remove(pid)
+                _ = kill(pid, SIGCONT)
+            }
+            decorated.appSceneVC.updateSettings { settings in
+                guard let settings else { return }
+                settings.setValue(true, forKey: "foreground")
+            }
         }
     }
 }
