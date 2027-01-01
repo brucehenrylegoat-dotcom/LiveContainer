@@ -439,7 +439,7 @@ final class PhoneTools: NSObject, ObservableObject {
 
     func start() {
         guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
             self?.tick()
         }
     }
@@ -521,10 +521,49 @@ final class PhoneTools: NSObject, ObservableObject {
             let shouldPause = !visible && pausedNames.contains(app.appName)
             if (pausedState[app.appUUID] ?? false) == shouldPause { continue }
             pausedState[app.appUUID] = shouldPause
-            setForeground(!shouldPause, for: view)
+          applyForeground(!shouldPause, for: view)
+        }
+    }
+    private var frozenPids = Set<Int32>()
+
+    @available(iOS 16.0, *)
+    private func applyForeground(_ foreground: Bool, for view: UIView) {
+        guard let decorated = view._viewDelegate() as? DecoratedAppSceneViewController else { return }
+        let vc: AppSceneViewController = decorated.appSceneVC
+        let pid = vc.pid
+        if foreground {
+            frozenPids.remove(pid)
+            sendSignal(SIGCONT, to: vc)
+            setSceneForeground(true, vc)
+        } else {
+            setSceneForeground(false, vc)
+            frozenPids.insert(pid)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self = self, self.frozenPids.contains(pid) else { return }
+                self.sendSignal(SIGSTOP, to: vc)
+            }
         }
     }
 
+    @available(iOS 16.0, *)
+    private func setSceneForeground(_ foreground: Bool, _ vc: AppSceneViewController) {
+        guard vc.presenter != nil else { return }
+        vc.presenter.scene.updateSettings { settings in
+            let object: AnyObject? = settings as AnyObject?
+            (object as? NSObject)?.setValue(foreground, forKey: "foreground")
+        }
+    }
+
+    // Même appel que le bouton "fermer" de LiveContainer (_kill:), avec un autre signal
+    @available(iOS 16.0, *)
+    private func sendSignal(_ signal: Int32, to vc: AppSceneViewController) {
+        guard let ext = vc.value(forKey: "extension") as? NSObject else { return }
+        let sel = NSSelectorFromString("_kill:")
+        guard ext.responds(to: sel), let imp = ext.method(for: sel) else { return }
+        typealias KillFunction = @convention(c) (AnyObject, Selector, Int32) -> Void
+        let function = unsafeBitCast(imp, to: KillFunction.self)
+        function(ext, sel, signal)
+    }
         private var pausedPids = Set<Int32>()
 
     @available(iOS 16.0, *)
