@@ -548,7 +548,7 @@ final class PhoneTools: NSObject, ObservableObject {
     @available(iOS 16.0, *)
     private func setSceneForeground(_ foreground: Bool, _ vc: AppSceneViewController) {
         guard vc.presenter != nil else { return }
-        vc.presenter.scene.updateSettings { settings in
+     vc.presenter.scene.updateSettingsWithBlock { settings in   
             let object: AnyObject? = settings as AnyObject?
             (object as? NSObject)?.setValue(foreground, forKey: "foreground")
         }
