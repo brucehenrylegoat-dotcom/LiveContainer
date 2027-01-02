@@ -658,3 +658,114 @@ struct PhoneToolsSection: View {
         }
     }
 }
+// MARK: - Widgets mini iPhone
+struct PhoneWidgetCard<Content: View>: View {
+    let cols: Int
+    let rows: Int
+    let cell: CGFloat
+    let spacing: CGFloat
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        content()
+            .frame(width: cell * CGFloat(cols) + spacing * CGFloat(cols - 1),
+                   height: cell * CGFloat(rows) + spacing * CGFloat(rows - 1))
+            .background(.ultraThinMaterial)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+}
+
+// 2x2 : horloge
+struct PhoneClockWidget: View {
+    let cell: CGFloat
+    let spacing: CGFloat
+
+    var body: some View {
+        PhoneWidgetCard(cols: 2, rows: 2, cell: cell, spacing: spacing) {
+            TimelineView(.periodic(from: Date(), by: 1)) { ctx in
+                VStack(spacing: 4) {
+                    Text(Self.time(ctx.date))
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                    Text(Self.day(ctx.date))
+                        .font(.system(size: 13, weight: .medium))
+                        .opacity(0.8)
+                }
+                .foregroundColor(.white)
+            }
+        }
+    }
+
+    static func time(_ d: Date) -> String {
+        let f = DateFormatter(); f.dateFormat = "HH:mm"; return f.string(from: d)
+    }
+    static func day(_ d: Date) -> String {
+        let f = DateFormatter(); f.dateFormat = "EEEE d MMM"; return f.string(from: d)
+    }
+}
+
+// 2x2 : batterie
+struct PhoneBatteryWidget: View {
+    let cell: CGFloat
+    let spacing: CGFloat
+    @State private var level: Int = 0
+
+    var body: some View {
+        PhoneWidgetCard(cols: 2, rows: 2, cell: cell, spacing: spacing) {
+            VStack(spacing: 6) {
+                Image(systemName: "battery.100")
+                    .font(.system(size: 30))
+                Text("\(level)%")
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
+            }
+            .foregroundColor(.white)
+        }
+        .onAppear {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            level = Int(max(UIDevice.current.batteryLevel, 0) * 100)
+        }
+    }
+}
+
+// 4x2 : infos
+struct PhoneInfoWidget: View {
+    let cell: CGFloat
+    let spacing: CGFloat
+    let appCount: Int
+
+    var body: some View {
+        PhoneWidgetCard(cols: 4, rows: 2, cell: cell, spacing: spacing) {
+            HStack {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Mon mini iPhone")
+                        .font(.system(size: 22, weight: .bold))
+                    Text("\(appCount) apps installées")
+                        .font(.system(size: 14))
+                        .opacity(0.8)
+                    Text("iOS \(UIDevice.current.systemVersion)")
+                        .font(.system(size: 14))
+                        .opacity(0.8)
+                }
+                Spacer()
+            }
+            .padding(20)
+            .foregroundColor(.white)
+        }
+    }
+}
+
+// Les 3 widgets rangés ensemble
+struct PhoneWidgetsSection: View {
+    let cell: CGFloat
+    let spacing: CGFloat
+    let appCount: Int
+
+    var body: some View {
+        VStack(spacing: spacing) {
+            HStack(spacing: spacing) {
+                PhoneClockWidget(cell: cell, spacing: spacing)
+                PhoneBatteryWidget(cell: cell, spacing: spacing)
+            }
+            PhoneInfoWidget(cell: cell, spacing: spacing, appCount: appCount)
+        }
+    }
+}
