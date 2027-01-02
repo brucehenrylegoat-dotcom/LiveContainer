@@ -546,12 +546,16 @@ final class PhoneTools: NSObject, ObservableObject {
     }
 
     @available(iOS 16.0, *)
-    private func setSceneForeground(_ foreground: Bool, _ vc: AppSceneViewController) {
+   private func setSceneForeground(_ foreground: Bool, _ vc: AppSceneViewController) {
     guard vc.presenter != nil else { return }
-    vc.presenter.scene.updateSettingsWithBlock { settings in
-        let object: AnyObject? = settings as AnyObject?
-        (object as? NSObject)?.setValue(foreground, forKey: "foreground")
+    let block: @convention(block) (AnyObject) -> Void = { settings in
+        (settings as? NSObject)?.setValue(foreground, forKey: "foreground")
     }
+    let sceneObject = vc.presenter.scene as AnyObject
+    _ = sceneObject.perform(
+        NSSelectorFromString("updateSettingsWithBlock:"),
+        with: unsafeBitCast(block, to: AnyObject.self)
+    )
 }
 
     // Même appel que le bouton "fermer" de LiveContainer (_kill:), avec un autre signal
